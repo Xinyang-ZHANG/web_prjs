@@ -1,0 +1,378 @@
+Flask + Nginx + Redis 数据展示方案
+基于你的需求，我提供一套完整的解决方案，使用Flask作为Web框架，Nginx作为反向代理，Redis作为数据存储，避免多线程问题，同时不使用Socket.IO。
+
+系统架构
+客户端(Python)发送JSON数据到Nginx
+
+Nginx将请求转发给Flask应用
+
+Flask将数据存储到Redis
+
+前端页面通过轮询从Flask获取最新数据并展示
+
+代码实现
+1. Flask应用 (app.py)
+python
+from flask import Flask, request, jsonify, render_template
+import redis
+import json
+import os
+
+app = Flask(__name__)
+
+# 连接到Redis
+redis_host = os.environ.get('REDIS_HOST', 'localhost')
+redis_port = os.environ.get('REDIS_PORT', 6379)
+redis_db = os.environ.get('REDIS_DB', 0)
+r = redis.Redis(host=redis_host, port=redis_port, db=redis_db, decode_responses=True)
+
+# 存储数据的Redis键名
+DATA_KEY = 'json_data'
+
+@app.route('/')
+def index():
+    """主页面"""
+    return render_template('index.html')
+
+@app.route('/api/data', methods=['POST'])
+def receive_data():
+    """接收客户端发送的JSON数据"""
+    try:
+        data = request.get_json()
+        if not data:
+            return jsonify({'error': 'No JSON data received'}), 400
+        
+        # 将数据存储到Redis列表中
+        r.rpush(DATA_KEY, json.dumps(data))
+        
+        return jsonify({'status': 'success', 'message': 'Data received successfully'}), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/data', methods=['GET'])
+def get_data():
+    """获取所有存储的JSON数据"""
+    try:
+        # 从Redis获取所有数据
+        data_list = r.lrange(DATA_KEY, 0, -1)
+        
+        # 解析JSON字符串
+        parsed_data = [json.loads(item) for item in data_list]
+        
+        return jsonify({'data': parsed_data}), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/clear', methods=['POST'])
+def clear_data():
+    """清空数据"""
+    try:
+        r.delete(DATA_KEY)
+        return jsonify({'status': 'success', 'message': 'Data cleared successfully'}), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000, debug=True)
+2. 前端页面 (templates/index.html)
+html
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JSON数据展示</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background-color: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            text-align: center;
+        }
+        .controls {
+            margin-bottom: 20px;
+            text-align: center;
+        }
+        button {
+            padding: 10px 20px;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            margin: 0 5px;
+        }
+        button:hover {
+            background-color: #45a049;
+        }
+        #clearBtn {
+            background-color: #f44336;
+        }
+        #clearBtn:hover {
+            background-color: #d32f2f;
+        }
+        .data-container {
+            margin-top: 20px;
+        }
+        .data-item {
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            margin-bottom: 10px;
+            background-color: #f9f9f9;
+        }
+        .timestamp {
+            color: #888;
+            font-size: 0.9em;
+            margin-bottom: 5px;
+        }
+        .json-content {
+            white-space: pre-wrap;
+            background-color: #fff;
+            padding: 10px;
+            border-radius: 4px;
+            border: 1px solid #eee;
+        }
+        .status {
+            text-align: center;
+            margin-top: 10px;
+            color: #666;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>JSON数据展示面板</h1>
+        
+        <div class="controls">
+            <button id="refreshBtn">刷新数据</button>
+            <button id="clearBtn">清空数据</button>
+        </div>
+        
+        <div class="data-container" id="dataContainer">
+            <div class="status" id="status">正在加载数据...</div>
+        </div>
+    </div>
+
+    <script>
+        // 获取DOM元素
+        const refreshBtn = document.getElementById('refreshBtn');
+        const clearBtn = document.getElementById('clearBtn');
+        const dataContainer = document.getElementById('dataContainer');
+        const statusEl = document.getElementById('status');
+        
+        // 获取数据的函数
+        async function fetchData() {
+            try {
+                statusEl.textContent = '正在加载数据...';
+                const response = await fetch('/api/data');
+                const result = await response.json();
+                
+                if (response.ok) {
+                    displayData(result.data);
+                } else {
+                    statusEl.textContent = '获取数据失败: ' + result.error;
+                }
+            } catch (error) {
+                statusEl.textContent = '请求失败: ' + error.message;
+            }
+        }
+        
+        // 显示数据的函数
+        function displayData(data) {
+            if (data.length === 0) {
+                dataContainer.innerHTML = '<div class="status">暂无数据</div>';
+                return;
+            }
+            
+            let html = '';
+            data.forEach((item, index) => {
+                html += `
+                    <div class="data-item">
+                        <div class="timestamp">数据项 ${index + 1}</div>
+                        <div class="json-content">${JSON.stringify(item, null, 2)}</div>
+                    </div>
+                `;
+            });
+            
+            dataContainer.innerHTML = html;
+            statusEl.textContent = `已加载 ${data.length} 条数据`;
+        }
+        
+        // 清空数据的函数
+        async function clearData() {
+            if (!confirm('确定要清空所有数据吗？')) return;
+            
+            try {
+                const response = await fetch('/api/clear', {
+                    method: 'POST'
+                });
+                
+                const result = await response.json();
+                
+                if (response.ok) {
+                    alert('数据已清空');
+                    fetchData();
+                } else {
+                    alert('清空数据失败: ' + result.error);
+                }
+            } catch (error) {
+                alert('请求失败: ' + error.message);
+            }
+        }
+        
+        // 添加事件监听
+        refreshBtn.addEventListener('click', fetchData);
+        clearBtn.addEventListener('click', clearData);
+        
+        // 页面加载时获取数据
+        document.addEventListener('DOMContentLoaded', fetchData);
+        
+        // 可选：定时刷新数据（每10秒）
+        setInterval(fetchData, 10000);
+    </script>
+</body>
+</html>
+3. 客户端Python脚本 (client.py)
+python
+import requests
+import json
+import time
+import random
+
+def send_json_data(server_url, data):
+    """
+    发送JSON数据到服务器
+    
+    Args:
+        server_url (str): 服务器地址
+        data (dict): 要发送的JSON数据
+    """
+    try:
+        headers = {'Content-Type': 'application/json'}
+        response = requests.post(f"{server_url}/api/data", json=data, headers=headers)
+        
+        if response.status_code == 200:
+            print("数据发送成功")
+            print("响应:", response.json())
+        else:
+            print(f"数据发送失败，状态码: {response.status_code}")
+            print("响应:", response.text)
+    except Exception as e:
+        print(f"请求发生错误: {str(e)}")
+
+if __name__ == "__main__":
+    # 服务器地址
+    SERVER_URL = "http://1.2.3.4"  # 替换为你的服务器地址
+    
+    # 示例：发送多条数据
+    for i in range(5):
+        # 生成示例数据
+        sample_data = {
+            "id": i + 1,
+            "timestamp": time.time(),
+            "message": f"这是第 {i+1} 条测试数据",
+            "random_value": random.randint(1, 100),
+            "source": "Python客户端"
+        }
+        
+        print(f"发送第 {i+1} 条数据...")
+        send_json_data(SERVER_URL, sample_data)
+        
+        # 等待一段时间再发送下一条
+        time.sleep(2)
+4. Nginx配置 (nginx.conf)
+nginx
+server {
+    listen 80;
+    server_name 1.2.3.4;  # 你的服务器IP或域名
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;  # 转发到Gunicorn
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # 静态文件处理
+    location /static {
+        alias /path/to/your/app/static;  # 替换为你的静态文件路径
+        expires 30d;
+    }
+}
+5. Gunicorn启动脚本 (start.sh)
+bash
+#!/bin/bash
+
+# 启动Gunicorn
+gunicorn -w 3 -b 127.0.0.1:8000 app:app
+6. 环境配置 (requirements.txt)
+txt
+Flask==2.3.3
+redis==5.0.1
+gunicorn==21.2.0
+requests==2.31.0
+部署步骤
+安装依赖：
+
+bash
+pip install -r requirements.txt
+安装并配置Redis服务器：
+
+bash
+# Ubuntu
+sudo apt-get install redis-server
+sudo systemctl enable redis-server
+sudo systemctl start redis-server
+启动Flask应用（开发环境）：
+
+bash
+python app.py
+使用Gunicorn启动（生产环境）：
+
+bash
+chmod +x start.sh
+./start.sh
+配置并启动Nginx：
+
+bash
+sudo cp nginx.conf /etc/nginx/sites-available/your_app
+sudo ln -s /etc/nginx/sites-available/your_app /etc/nginx/sites-enabled/
+sudo nginx -t
+sudo systemctl restart nginx
+运行客户端脚本发送数据：
+
+bash
+python client.py
+解决多线程问题
+这个方案使用Redis作为中央数据存储，解决了多线程/多进程环境下的数据一致性问题：
+
+所有Flask worker都从Redis读取和写入数据
+
+Redis的原子操作确保数据一致性
+
+避免了进程间共享内存的复杂性
+
+注意事项
+确保服务器防火墙开放了80端口（HTTP）和Redis端口（如果需要远程访问）
+
+生产环境中应考虑Redis持久化配置
+
+可以根据需要调整前端的数据刷新频率
+
+考虑添加身份验证和授权机制保护API端点
+
+这个方案提供了稳定可靠的数据传输和展示机制，避免了Socket.IO的连接不稳定问题，同时通过Redis解决了多线程环境下的数据一致性问题。
